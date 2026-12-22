@@ -150,6 +150,7 @@ if build_unit_tests
       'derivation/parser-bench.cc',
       'ref-scan-bench.cc',
       'register-valid-paths-bench.cc',
+      'sqlite-bench.cc',
     )
 
     benchmark_exe = executable(
