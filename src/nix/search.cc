@@ -99,7 +99,7 @@ struct CmdSearch : InstallableValueCommand, MixJSON
             try {
                 auto recurse = [&]() {
                     for (const auto & attr : cursor.getAttrs()) {
-                        auto cursor2 = cursor.getAttr(state->symbols[attr]);
+                        auto cursor2 = cursor.getAttr(attr);
                         auto attrPath2(attrPath);
                         attrPath2.push_back(attr);
                         visit(*cursor2, attrPath2, false);
