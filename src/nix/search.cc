@@ -8,6 +8,7 @@
 #include "nix/main/shared.hh"
 #include "nix/expr/eval-cache.hh"
 #include "nix/expr/attr-path.hh"
+#include "nix/util/finally.hh"
 #include "nix/util/hilite.hh"
 #include "nix/util/strings-inline.hh"
 
@@ -93,19 +94,27 @@ struct CmdSearch : InstallableValueCommand, MixJSON
         const Symbol sLegacyPackages = state->symbols.create("legacyPackages");
         const Symbol sPackages = state->symbols.create("packages");
 
-        std::function<void(eval_cache::AttrCursor & cursor, const AttrPath & attrPath, bool initialRecurse)> visit;
+        std::string attrPathStr;
+        auto pushAttr = [&](Symbol attr) {
+            const auto prevLen = attrPathStr.size();
+            if (!attrPathStr.empty())
+                attrPathStr += '.';
+            attrPathStr += state->symbols[attr];
+            return Finally([&attrPathStr, prevLen]() noexcept { attrPathStr.resize(prevLen); });
+        };
 
-        visit = [&](eval_cache::AttrCursor & cursor, const AttrPath & attrPath, bool initialRecurse) {
-            auto attrPathStr = attrPath.to_string(*state);
-
-            Activity act(*logger, lvlTalkative, actUnknown, fmt("evaluating '%s'", attrPathStr));
+        auto visit = [&](this auto & visit,
+                         eval_cache::AttrCursor & cursor,
+                         size_t depth,
+                         Symbol topAttr,
+                         bool initialRecurse) -> void {
+            Activity act(*logger, lvlTalkative, actUnknown, concatStrings("evaluating '", attrPathStr, "'"));
             try {
                 auto recurse = [&]() {
                     for (const auto & attr : cursor.getAttrs()) {
                         auto cursor2 = cursor.getAttr(attr);
-                        auto attrPath2(attrPath);
-                        attrPath2.push_back(attr);
-                        visit(*cursor2, attrPath2, false);
+                        auto guard = pushAttr(attr);
+                        visit(*cursor2, depth + 1, depth == 0 ? attr : topAttr, false);
                     }
                 };
 
@@ -161,27 +170,27 @@ struct CmdSearch : InstallableValueCommand, MixJSON
                 }
 
                 else if (
-                    attrPath.empty() || (attrPath[0] == sLegacyPackages && attrPath.size() <= 2)
-                    || (attrPath[0] == sPackages && attrPath.size() <= 2))
+                    depth == 0 || (depth <= 2 && (topAttr == sLegacyPackages || topAttr == sPackages))
+                    || initialRecurse)
                     recurse();
 
-                else if (initialRecurse)
-                    recurse();
-
-                else if (attrPath.size() > 2 && attrPath[0] == sLegacyPackages) {
+                else if (depth > 2 && topAttr == sLegacyPackages) {
                     auto attr = cursor.maybeGetAttr(state->s.recurseForDerivations);
                     if (attr && attr->getBool())
                         recurse();
                 }
 
             } catch (EvalError & e) {
-                if (attrPath.empty() || attrPath[0] != sLegacyPackages)
+                if (depth == 0 || topAttr != sLegacyPackages)
                     throw;
             }
         };
 
-        for (auto & cursor : installable->getCursors(*state, AutoCall::Yes))
-            visit(*cursor, cursor->getAttrPath(), true);
+        for (auto & cursor : installable->getCursors(*state, AutoCall::Yes)) {
+            auto attrPath = cursor->getAttrPath();
+            attrPathStr = attrPath.to_string(*state);
+            visit(*cursor, attrPath.size(), attrPath.empty() ? Symbol{} : attrPath[0], true);
+        }
 
         if (json)
             printJSON(*jsonOut);
