@@ -11,6 +11,7 @@
 #include "nix/util/hilite.hh"
 #include "nix/util/strings-inline.hh"
 
+#include <algorithm>
 #include <boost/regex.hpp>
 #include <nlohmann/json.hpp>
 
@@ -114,55 +115,46 @@ struct CmdSearch : InstallableValueCommand, MixJSON
                     auto description = aDescription ? aDescription->getString() : "";
                     std::replace(description.begin(), description.end(), '\n', ' ');
 
-                    std::vector<boost::smatch> attrPathMatches;
-                    std::vector<boost::smatch> descriptionMatches;
-                    std::vector<boost::smatch> nameMatches;
-                    bool found = false;
+                    auto matches = [&](const boost::regex & regex) {
+                        return boost::regex_search(attrPathStr, regex) || boost::regex_search(name.name, regex)
+                               || boost::regex_search(description, regex);
+                    };
+                    if (std::ranges::any_of(excludeRegexes, matches) || !std::ranges::all_of(regexes, matches))
+                        return;
 
-                    for (auto & regex : excludeRegexes) {
-                        if (boost::regex_search(attrPathStr, regex) || boost::regex_search(name.name, regex)
-                            || boost::regex_search(description, regex))
-                            return;
-                    }
-
-                    for (auto & regex : regexes) {
-                        found = false;
-                        auto addAll = [&found](boost::sregex_iterator it, std::vector<boost::smatch> & vec) {
-                            const auto end = boost::sregex_iterator();
-                            while (it != end) {
-                                vec.push_back(*it++);
-                                found = true;
-                            }
+                    results++;
+                    if (json) {
+                        (*jsonOut)[attrPathStr] = {
+                            {"pname", name.name},
+                            {"version", name.version},
+                            {"description", description},
                         };
-
-                        addAll(boost::sregex_iterator(attrPathStr.begin(), attrPathStr.end(), regex), attrPathMatches);
-                        addAll(boost::sregex_iterator(name.name.begin(), name.name.end(), regex), nameMatches);
-                        addAll(
-                            boost::sregex_iterator(description.begin(), description.end(), regex), descriptionMatches);
-
-                        if (!found)
-                            break;
-                    }
-
-                    if (found) {
-                        results++;
-                        if (json) {
-                            (*jsonOut)[attrPathStr] = {
-                                {"pname", name.name},
-                                {"version", name.version},
-                                {"description", description},
-                            };
-                        } else {
-                            if (results > 1)
-                                logger->cout("");
-                            logger->coutStyled(
-                                "* %s%s",
-                                wrap("\e[0;1m", hiliteMatches(attrPathStr, attrPathMatches, ANSI_GREEN, "\e[0;1m")),
-                                optionalBracket(" (", name.version, ")"));
-                            if (description != "")
-                                logger->coutStyled(
-                                    "  %s", hiliteMatches(description, descriptionMatches, ANSI_GREEN, ANSI_NORMAL));
+                    } else {
+                        std::vector<boost::smatch> attrPathMatches;
+                        std::vector<boost::smatch> descriptionMatches;
+                        auto addAll = [](boost::sregex_iterator it, std::vector<boost::smatch> & vec) {
+                            const auto end = boost::sregex_iterator();
+                            while (it != end)
+                                vec.push_back(*it++);
+                        };
+                        for (const auto & regex : regexes) {
+                            addAll(
+                                boost::sregex_iterator(attrPathStr.begin(), attrPathStr.end(), regex), attrPathMatches);
+                            if (!description.empty())
+                                addAll(
+                                    boost::sregex_iterator(description.begin(), description.end(), regex),
+                                    descriptionMatches);
                         }
+
+                        if (results > 1)
+                            logger->cout("");
+                        logger->coutStyled(
+                            "* %s%s",
+                            wrap("\e[0;1m", hiliteMatches(attrPathStr, attrPathMatches, ANSI_GREEN, "\e[0;1m")),
+                            optionalBracket(" (", name.version, ")"));
+                        if (!description.empty())
+                            logger->coutStyled(
+                                "  %s", hiliteMatches(description, descriptionMatches, ANSI_GREEN, ANSI_NORMAL));
                     }
                 }
 
