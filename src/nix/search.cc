@@ -90,10 +90,12 @@ struct CmdSearch : InstallableValueCommand, MixJSON
 
         uint64_t results = 0;
 
+        const Symbol sLegacyPackages = state->symbols.create("legacyPackages");
+        const Symbol sPackages = state->symbols.create("packages");
+
         std::function<void(eval_cache::AttrCursor & cursor, const AttrPath & attrPath, bool initialRecurse)> visit;
 
         visit = [&](eval_cache::AttrCursor & cursor, const AttrPath & attrPath, bool initialRecurse) {
-            auto attrPathS = state->symbols.resolve({attrPath});
             auto attrPathStr = attrPath.to_string(*state);
 
             Activity act(*logger, lvlTalkative, actUnknown, fmt("evaluating '%s'", attrPathStr));
@@ -159,21 +161,21 @@ struct CmdSearch : InstallableValueCommand, MixJSON
                 }
 
                 else if (
-                    attrPath.size() == 0 || (attrPathS[0] == "legacyPackages" && attrPath.size() <= 2)
-                    || (attrPathS[0] == "packages" && attrPath.size() <= 2))
+                    attrPath.empty() || (attrPath[0] == sLegacyPackages && attrPath.size() <= 2)
+                    || (attrPath[0] == sPackages && attrPath.size() <= 2))
                     recurse();
 
                 else if (initialRecurse)
                     recurse();
 
-                else if (attrPathS[0] == "legacyPackages" && attrPath.size() > 2) {
+                else if (attrPath.size() > 2 && attrPath[0] == sLegacyPackages) {
                     auto attr = cursor.maybeGetAttr(state->s.recurseForDerivations);
                     if (attr && attr->getBool())
                         recurse();
                 }
 
             } catch (EvalError & e) {
-                if (!(attrPath.size() > 0 && attrPathS[0] == "legacyPackages"))
+                if (attrPath.empty() || attrPath[0] != sLegacyPackages)
                     throw;
             }
         };
