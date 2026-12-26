@@ -16,13 +16,11 @@
 #include <boost/regex.hpp>
 #include <nlohmann/json.hpp>
 
-#include "nix/util/strings.hh"
-
 using json = nlohmann::json;
 
 namespace nix {
 
-std::string wrap(std::string prefix, std::string s)
+static std::string wrap(std::string_view prefix, std::string_view s)
 {
     return concatStrings(prefix, s, ANSI_NORMAL);
 }
@@ -78,7 +76,7 @@ struct CmdSearch : InstallableValueCommand, MixJSON
         excludeRegexes.reserve(excludeRes.size());
 
         for (auto & re : res)
-            regexes.push_back(boost::regex(re, boost::regex::extended | boost::regex::icase));
+            regexes.emplace_back(re, boost::regex::extended | boost::regex::icase);
 
         for (auto & re : excludeRes)
             excludeRegexes.emplace_back(re, boost::regex::extended | boost::regex::icase);
@@ -103,6 +101,54 @@ struct CmdSearch : InstallableValueCommand, MixJSON
             return Finally([&attrPathStr, prevLen]() noexcept { attrPathStr.resize(prevLen); });
         };
 
+        auto checkDerivation = [&](eval_cache::AttrCursor & cursor) {
+            DrvName name(cursor.getAttr(state->s.name)->getString());
+
+            auto aMeta = cursor.maybeGetAttr(state->s.meta);
+            auto aDescription = aMeta ? aMeta->maybeGetAttr(state->s.description) : nullptr;
+            auto description = aDescription ? aDescription->getString() : "";
+            std::replace(description.begin(), description.end(), '\n', ' ');
+
+            auto matches = [&](const boost::regex & regex) {
+                return boost::regex_search(attrPathStr, regex) || boost::regex_search(name.name, regex)
+                       || boost::regex_search(description, regex);
+            };
+            if (std::ranges::any_of(excludeRegexes, matches) || !std::ranges::all_of(regexes, matches))
+                return;
+
+            results++;
+            if (json) {
+                (*jsonOut)[attrPathStr] = {
+                    {"pname", name.name},
+                    {"version", name.version},
+                    {"description", description},
+                };
+                return;
+            }
+
+            std::vector<boost::smatch> attrPathMatches;
+            std::vector<boost::smatch> descriptionMatches;
+            auto addAll = [](boost::sregex_iterator it, std::vector<boost::smatch> & vec) {
+                const auto end = boost::sregex_iterator();
+                while (it != end)
+                    vec.push_back(*it++);
+            };
+            for (const auto & regex : regexes) {
+                addAll(boost::sregex_iterator(attrPathStr.begin(), attrPathStr.end(), regex), attrPathMatches);
+                if (!description.empty())
+                    addAll(boost::sregex_iterator(description.begin(), description.end(), regex), descriptionMatches);
+            }
+
+            if (results > 1)
+                logger->cout("");
+            logger->coutStyled(
+                "* %s%s",
+                wrap("\e[0;1m", hiliteMatches(attrPathStr, attrPathMatches, ANSI_GREEN, "\e[0;1m")),
+                optionalBracket(" (", name.version, ")"));
+            if (!description.empty())
+                logger->coutStyled("  %s", hiliteMatches(description, descriptionMatches, ANSI_GREEN, ANSI_NORMAL));
+        };
+
         auto visit = [&](this auto & visit,
                          eval_cache::AttrCursor & cursor,
                          size_t depth,
@@ -118,56 +164,8 @@ struct CmdSearch : InstallableValueCommand, MixJSON
                     }
                 };
 
-                if (cursor.isDerivation()) {
-                    DrvName name(cursor.getAttr(state->s.name)->getString());
-
-                    auto aMeta = cursor.maybeGetAttr(state->s.meta);
-                    auto aDescription = aMeta ? aMeta->maybeGetAttr(state->s.description) : nullptr;
-                    auto description = aDescription ? aDescription->getString() : "";
-                    std::replace(description.begin(), description.end(), '\n', ' ');
-
-                    auto matches = [&](const boost::regex & regex) {
-                        return boost::regex_search(attrPathStr, regex) || boost::regex_search(name.name, regex)
-                               || boost::regex_search(description, regex);
-                    };
-                    if (std::ranges::any_of(excludeRegexes, matches) || !std::ranges::all_of(regexes, matches))
-                        return;
-
-                    results++;
-                    if (json) {
-                        (*jsonOut)[attrPathStr] = {
-                            {"pname", name.name},
-                            {"version", name.version},
-                            {"description", description},
-                        };
-                    } else {
-                        std::vector<boost::smatch> attrPathMatches;
-                        std::vector<boost::smatch> descriptionMatches;
-                        auto addAll = [](boost::sregex_iterator it, std::vector<boost::smatch> & vec) {
-                            const auto end = boost::sregex_iterator();
-                            while (it != end)
-                                vec.push_back(*it++);
-                        };
-                        for (const auto & regex : regexes) {
-                            addAll(
-                                boost::sregex_iterator(attrPathStr.begin(), attrPathStr.end(), regex), attrPathMatches);
-                            if (!description.empty())
-                                addAll(
-                                    boost::sregex_iterator(description.begin(), description.end(), regex),
-                                    descriptionMatches);
-                        }
-
-                        if (results > 1)
-                            logger->cout("");
-                        logger->coutStyled(
-                            "* %s%s",
-                            wrap("\e[0;1m", hiliteMatches(attrPathStr, attrPathMatches, ANSI_GREEN, "\e[0;1m")),
-                            optionalBracket(" (", name.version, ")"));
-                        if (!description.empty())
-                            logger->coutStyled(
-                                "  %s", hiliteMatches(description, descriptionMatches, ANSI_GREEN, ANSI_NORMAL));
-                    }
-                }
+                if (cursor.isDerivation())
+                    checkDerivation(cursor);
 
                 else if (
                     depth == 0 || (depth <= 2 && (topAttr == sLegacyPackages || topAttr == sPackages))
